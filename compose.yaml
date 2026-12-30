@@ -1,0 +1,80 @@
+
+x-worker: &worker
+  image: faq-worker
+  build:
+    context: .
+    dockerfile: Dockerfile.worker
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: pgvector-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: faqdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d faqdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  faq-importer:
+    <<: *worker
+    container_name: faq-importer
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: faqdb
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    command: ["uv", "run", "--no-sync", "python", "scripts/import_faqs.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  embedding-generator:
+    <<: *worker
+    container_name: faq-embedding-generator
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: faqdb
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    command: ["uv", "run", "--no-sync", "python", "scripts/generate_embeddings.py"]
+    depends_on:
+      faq-importer:
+        condition: service_completed_successfully
+    restart: "no"
+
+  streamlit:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    container_name: faq-streamlit
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: faqdb
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    depends_on:
+      embedding-generator:
+              condition: service_completed_successfully
+
+
+
+
+volumes:
+  pgvector_data:
